@@ -1,0 +1,2 @@
+This is a sample file for the chat agent.
+Ask the agent to read "sample.txt" to test the file tool.

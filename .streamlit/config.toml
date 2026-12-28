@@ -1,0 +1,8 @@
+[theme]
+primaryColor = "#0f766e"
+
+[server]
+maxUploadSize = 20  # Megabytes per file.
+
+[browser]
+gatherUsageStats = false
