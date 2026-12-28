@@ -150,7 +150,8 @@ To chat in the terminal instead, run `python chat.py`. Its commands are:
 Good to know:
 - The page refuses to open online until `APP_PASSWORD` is set.
 - Web search needs the free Tavily key online, because keyless searches are limited per internet address and hosted apps share theirs.
-- Everyone who has the password sees and can delete the same chats, and uses your daily limit.
+- People sign in with the app password, their name and a private code they make up. Chats open only with the same name and code, so each person sees only their own.
+- A forgotten code can't be recovered. Everyone's messages count towards your daily limit.
 - Chats saved online can disappear when the app restarts. Chats on your computer are not affected.
 
 ## Updating from the first version

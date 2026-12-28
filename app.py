@@ -23,6 +23,7 @@ from storage import (
     delete_conversation,
     import_old_history,
     list_conversations,
+    personal_folder,
     save_conversation,
 )
 
@@ -33,6 +34,7 @@ STARTER_PROMPTS = [
     "Work out 245 * (12 + 8) for me",
     "What is in the news today?",
 ]
+MIN_CODE_LENGTH = 6
 LOGO = Path(__file__).parent / "assets" / "logo.png"
 
 try:
@@ -89,33 +91,50 @@ def show_header() -> None:
     )
 
 
-def require_password() -> None:
-    """Stop here until the password is entered. Online, a password must be set."""
-    if st.session_state.get("signed_in"):
-        return
+def sign_in() -> str:
+    """Return the folder with this person's chats, and stop here until they have signed in.
+
+    On your own computer, without a password, there is one shared folder and no sign-in.
+    """
+    if "folder" in st.session_state:
+        return st.session_state.folder
     if not settings.password:
         if urlsplit(st.context.url or "").hostname in ("localhost", "127.0.0.1", "::1"):
-            return
+            return settings.conversations_dir
         st.error("This page is online without a password. Set APP_PASSWORD in the app's secrets.")
         st.stop()
     with st.form("sign_in"):
-        entered = st.text_input("Password", type="password")
+        entered = st.text_input("App password (from the owner)", type="password")
+        name = st.text_input("Your name", autocomplete="username")
+        code = st.text_input(
+            "Your private code", type="password", autocomplete="current-password"
+        )
+        st.caption(
+            f"Make up your own code, at least {MIN_CODE_LENGTH} characters, and don't share it. "
+            "Your chats open only with the same name and code."
+        )
         submitted = st.form_submit_button("Open", type="primary")
     if submitted:
-        if hmac.compare_digest(entered.encode(), settings.password.encode()):
-            st.session_state.signed_in = True
+        time.sleep(1)  # Slows down anyone guessing.
+        if not hmac.compare_digest(entered.encode(), settings.password.encode()):
+            st.error("That app password isn't right.")
+        elif not name.strip() or len(code) < MIN_CODE_LENGTH:
+            st.error(f"Enter your name and a private code of at least {MIN_CODE_LENGTH} characters.")
+        elif hmac.compare_digest(code.encode(), settings.password.encode()):
+            st.error("Choose a private code that is different from the app password.")
+        else:
+            st.session_state.folder = personal_folder(settings.conversations_dir, name, code)
+            st.session_state.person = name.strip()
+            st.session_state.pop("conversation", None)
             st.rerun()
-        time.sleep(2)  # Slows down anyone guessing.
-        st.error("That password isn't right.")
     st.stop()
 
 
 show_header()
-require_password()
+folder = sign_in()
 
 get_client = st.cache_resource(make_client)
 client = get_client(settings)
-folder = settings.conversations_dir
 
 
 def open_conversation(conversation: Conversation) -> None:
@@ -131,6 +150,11 @@ def remove_conversation(conversation_id: str) -> None:
         st.session_state.error = f"Could not delete this chat: {error}"
         return
     open_conversation(Conversation())
+
+
+def sign_out() -> None:
+    st.session_state.clear()
+    st.query_params.clear()
 
 
 def save_current() -> None:
@@ -186,7 +210,8 @@ def build_transcript(conversation: Conversation) -> str:
 
 # ---------- Start: open the chat named in the address, or the newest one ----------
 if "conversation" not in st.session_state:
-    import_old_history(settings.history_file, folder)
+    if folder == settings.conversations_dir:
+        import_old_history(settings.history_file, folder)
     saved = list_conversations(folder)
     wanted = st.query_params.get("chat")
     newest = saved[0] if saved else Conversation()
@@ -237,6 +262,10 @@ with st.sidebar:
                 args=(conversation.id,),
             )
         st.caption(f"The agent remembers the last {settings.max_messages} messages of each chat.")
+
+    if "person" in st.session_state:
+        st.caption(f"Signed in as {escape_markdown(st.session_state.person)}")
+        st.button("Sign out", on_click=sign_out, width="stretch")
 
     with st.expander("What I can do"):
         st.markdown(

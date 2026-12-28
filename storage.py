@@ -1,5 +1,6 @@
 """Saves conversations, one JSON file per conversation in the conversations folder."""
 
+import hashlib
 import json
 import logging
 import os
@@ -31,6 +32,13 @@ class Conversation:
             message["file"] = file
         self.messages.append(message)
         self.updated = datetime.now().isoformat()
+
+
+def personal_folder(folder: str, name: str, code: str) -> str:
+    """Return the folder that holds one person's chats, found only with their name and code."""
+    salt = f"samundra-ai:{name.strip().casefold()}".encode()
+    key = hashlib.scrypt(code.encode(), salt=salt, n=2**14, r=8, p=1, dklen=16).hex()
+    return str(Path(folder) / "people" / key)
 
 
 def make_title(text: str) -> str:
