@@ -31,7 +31,7 @@ def load_settings() -> Settings:
     if not api_key or api_key == PLACEHOLDER_KEY:
         raise SystemExit(
             "GEMINI_API_KEY is missing or still the placeholder. "
-            "Add your real key to the .env file and try again."
+            "Add your real key to the .env file, or to the app's Secrets if it is online."
         )
 
     try:
