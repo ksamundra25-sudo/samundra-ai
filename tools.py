@@ -2,17 +2,39 @@
 which the Gemini SDK uses to describe the tool to the model."""
 
 import ast
-import datetime
 import logging
 import operator
 import os
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
 DOCUMENTS_DIR = Path("documents").resolve()
 MAX_FILE_CHARS = 20_000
 SEARCH_URL = "https://api.tavily.com/search"
+TIME_FORMAT = "%A %d %B %Y, %H:%M"
+NEWS_OPTIONS = {
+    "topic": "news",
+    "time_range": "week",
+    "include_domains": [
+        "reuters.com",
+        "apnews.com",
+        "bbc.co.uk",
+        "bbc.com",
+        "theguardian.com",
+        "news.sky.com",
+        "aljazeera.com",
+        "dw.com",
+        "france24.com",
+        "npr.org",
+        "thehindu.com",
+        "kathmandupost.com",
+    ],
+    "include_domains_mode": "prefer",  # Other sites can still appear if these have nothing.
+}
 
 _ALLOWED_OPERATORS = {
     ast.Add: operator.add,
@@ -23,9 +45,12 @@ _ALLOWED_OPERATORS = {
 }
 
 
-def get_current_time() -> str:
-    """Return the current local date and time, for example 'Monday 28 December 2026, 10:48'."""
-    return datetime.datetime.now().strftime("%A %d %B %Y, %H:%M")
+def local_now(timezone: str | None) -> datetime:
+    """Return the visitor's time, or this computer's time if their time zone is unknown."""
+    try:
+        return datetime.now(ZoneInfo(timezone)) if timezone else datetime.now()
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return datetime.now()
 
 
 def _evaluate(node: ast.AST) -> float:
@@ -65,31 +90,64 @@ def read_text_file(filename: str) -> str:
         return f"Error reading file: {error}"
 
 
-def search_web(query: str) -> str:
-    """Search the web for current news, prices, events or facts. Returns results with their web addresses."""
-    key = os.getenv("TAVILY_API_KEY", "").strip()
-    # Tavily works without a key at a lower limit. A free key raises that limit.
-    headers = {"Authorization": f"Bearer {key}"} if key else {"X-Tavily-Access-Mode": "keyless"}
+def search_web(query: str, is_news: bool = False) -> str:
+    """Search the web for current facts. Returns results with their web addresses.
+
+    Args:
+        query: What to search for, in a few words.
+        is_news: True for news and recent events, False for prices, facts and everything else.
+    """
+    options = NEWS_OPTIONS if is_news else {}
     try:
-        response = requests.post(
-            SEARCH_URL, headers=headers, json={"query": query, "max_results": 5}, timeout=20
-        )
+        response = _search({"query": query, "max_results": 5, **options})
+        if response.status_code == 400 and options:
+            response = _search({"query": query, "max_results": 5})
         if response.status_code == 401:
-            return "Error: the search service did not accept TAVILY_API_KEY in the .env file."
+            return "Error: the search service did not accept TAVILY_API_KEY."
         if response.status_code in (429, 432, 433):
-            if key:
-                return "Error: the monthly web search limit has been reached."
+            if os.getenv("TAVILY_API_KEY", "").strip():
+                return "Error: the web search limit has been reached."
             return (
                 "Error: the limit for searching without a key has been reached. Try again in a "
                 "few minutes, or add a free TAVILY_API_KEY from https://app.tavily.com."
             )
         response.raise_for_status()
-        results = response.json()["results"]
-        lines = [f"{item['title']}\n{item['url']}\n{item['content']}" for item in results]
+        results = [_describe(item) for item in response.json()["results"]]
     except (requests.RequestException, ValueError, KeyError, TypeError) as error:
         logging.warning("Web search failed: %r", error)
         return "Error: web search is not available right now."
-    return "\n\n".join(lines) or "No results found."
+    return "\n\n".join(results) or "No results found."
 
 
-ALL_TOOLS = [get_current_time, calculate, read_text_file, search_web]
+def _search(body: dict) -> requests.Response:
+    key = os.getenv("TAVILY_API_KEY", "").strip()
+    # Tavily works without a key at a lower limit. A free key raises that limit.
+    headers = {"Authorization": f"Bearer {key}"} if key else {"X-Tavily-Access-Mode": "keyless"}
+    return requests.post(SEARCH_URL, headers=headers, json=body, timeout=20)
+
+
+def _describe(result: dict) -> str:
+    date = result.get("published_date")
+    heading = f"{result['title']} ({date})" if date else result["title"]
+    return f"{heading}\n{result['url']}\n{result['content']}"
+
+
+def make_tools(timezone: str | None = None) -> list[Callable]:
+    """Return the tools for one visitor. timezone is theirs, such as 'Europe/London'."""
+
+    def get_current_time(place: str = "") -> str:
+        """Return the current date and time.
+
+        Args:
+            place: Leave empty for the user's own time. For another place, give its IANA time
+                zone, for example 'Asia/Kathmandu'.
+        """
+        if place:
+            try:
+                zone = ZoneInfo(place)
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                return f"Error: '{place}' is not a known time zone."
+            return f"{datetime.now(zone):{TIME_FORMAT}} in {place}"
+        return f"{local_now(timezone):{TIME_FORMAT}}"
+
+    return [get_current_time, calculate, read_text_file, search_web]

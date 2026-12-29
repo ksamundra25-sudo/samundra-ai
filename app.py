@@ -9,7 +9,6 @@ import hmac
 import html
 import logging
 import time
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,6 +20,7 @@ from config import load_settings
 from database import SIGN_IN_DAYS, Database, DatabaseStore
 from files import FILE_TYPES, FileError, extract_text
 from storage import Conversation, FileStore, import_old_history, person_key
+from tools import local_now
 
 quiet_library_logs()
 
@@ -286,7 +286,7 @@ def escape_markdown(text: str) -> str:
 
 
 def build_transcript(conversation: Conversation) -> str:
-    lines = [f"{conversation.title} - {datetime.now():%d %B %Y, %H:%M}", ""]
+    lines = [f"{conversation.title} - {local_now(st.context.timezone):%d %B %Y, %H:%M}", ""]
     for message in conversation.messages:
         who = "You" if message["role"] == "user" else "Agent"
         if message.get("file"):
@@ -338,7 +338,7 @@ with st.sidebar:
         st.download_button(
             "Download transcript",
             data=build_transcript(conversation),
-            file_name=f"chat_transcript_{datetime.now():%Y%m%d_%H%M}.txt",
+            file_name=f"chat_transcript_{local_now(st.context.timezone):%Y%m%d_%H%M}.txt",
             mime="text/plain",
             width="stretch",
         )
@@ -401,7 +401,9 @@ if st.session_state.answer_now:
         answer = st.empty()
         notice.caption("Thinking...")
         try:
-            for text in stream_reply(client, settings, conversation.messages, notice.caption):
+            for text in stream_reply(
+                client, settings, conversation.messages, notice.caption, st.context.timezone
+            ):
                 if not reply:
                     notice.empty()
                 reply += text
