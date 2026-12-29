@@ -80,6 +80,15 @@ def test_news_falls_back_to_the_wider_web_and_says_so(searches):
     assert "topic" not in sent[1]
 
 
+def test_news_mixes_outlets_and_skips_front_pages(searches):
+    urls = [f"https://www.thehindu.com/news/story-{n}/article{n}.ece" for n in range(5)]
+    urls += ["https://apnews.com/", "https://www.npr.org/sections/news?ps=1", "https://bbc.com/news/articles/c1x"]
+    searches[1].append(FakeResponse(results=[{"title": "T", "url": u, "content": "C"} for u in urls]))
+    text = tools.search_web("top world news", is_news=True)
+    assert text.count("thehindu.com") == 2 and "bbc.com" in text
+    assert "apnews.com" not in text and "npr.org" not in text
+
+
 def test_other_searches_use_the_whole_web(searches):
     sent, responses = searches
     responses.append(FakeResponse(results=[{"title": "T", "url": "u", "content": "C"}]))

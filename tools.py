@@ -6,9 +6,11 @@ import logging
 import operator
 import os
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
@@ -35,8 +37,10 @@ NEWS_OPTIONS = {
         "kathmandupost.com",
     ],
     "include_domains_mode": "restrict",
-    "max_results": 8,
+    "max_results": 20,  # More than needed, so _varied can choose a mix.
 }
+NEWS_RESULTS = 8
+RESULTS_PER_OUTLET = 2
 NEWS_WORDS = re.compile(r"\b(news|headlines?)\b", re.IGNORECASE)
 LESSER_KNOWN_NOTE = (
     "Note: the well-known news outlets had nothing on this, so these results are from the wider "
@@ -101,7 +105,8 @@ def search_web(query: str, is_news: bool = False) -> str:
     """Search the web for current facts. Returns results with their web addresses.
 
     Args:
-        query: What to search for, in a few words.
+        query: What to search for, in a few words. For general news use 'top world news',
+            without the date, because dates bring up small local events.
         is_news: True for news and recent events, False for prices, facts and everything else.
     """
     # The model sometimes forgets is_news, so the words of the search count too.
@@ -113,6 +118,7 @@ def search_web(query: str, is_news: bool = False) -> str:
         if is_news and (response.status_code == 400 or _is_empty(response)):
             response = _search(plain)
             note = LESSER_KNOWN_NOTE
+            is_news = False
         if response.status_code == 401:
             return "Error: the search service did not accept TAVILY_API_KEY."
         if response.status_code in (429, 432, 433):
@@ -123,7 +129,8 @@ def search_web(query: str, is_news: bool = False) -> str:
                 "few minutes, or add a free TAVILY_API_KEY from https://app.tavily.com."
             )
         response.raise_for_status()
-        results = [_describe(item) for item in response.json()["results"]]
+        found = response.json()["results"]
+        results = [_describe(item) for item in (_varied(found) if is_news else found)]
     except (requests.RequestException, ValueError, KeyError, TypeError) as error:
         logging.warning("Web search failed: %r", error)
         return "Error: web search is not available right now."
@@ -134,6 +141,23 @@ def search_web(query: str, is_news: bool = False) -> str:
 
 def _is_empty(response: requests.Response) -> bool:
     return response.status_code == 200 and not response.json()["results"]
+
+
+def _varied(found: list[dict]) -> list[dict]:
+    """Choose articles rather than front pages, and only a few from each outlet."""
+    chosen, per_outlet = [], Counter()
+    for item in [item for item in found if _is_article(item["url"])] or found:
+        outlet = urlsplit(item["url"]).netloc.removeprefix("www.")
+        if per_outlet[outlet] < RESULTS_PER_OUTLET:
+            per_outlet[outlet] += 1
+            chosen.append(item)
+    return chosen[:NEWS_RESULTS]
+
+
+def _is_article(url: str) -> bool:
+    """Article addresses end in a headline or a number. Front pages end in a plain word."""
+    last = urlsplit(url).path.rstrip("/").rpartition("/")[2]
+    return "-" in last or any(character.isdigit() for character in last)
 
 
 def _search(body: dict) -> requests.Response:
