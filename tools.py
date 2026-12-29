@@ -5,6 +5,7 @@ import ast
 import logging
 import operator
 import os
+import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -33,8 +34,14 @@ NEWS_OPTIONS = {
         "thehindu.com",
         "kathmandupost.com",
     ],
-    "include_domains_mode": "prefer",  # Other sites can still appear if these have nothing.
+    "include_domains_mode": "restrict",
+    "max_results": 8,
 }
+NEWS_WORDS = re.compile(r"\b(news|headlines?)\b", re.IGNORECASE)
+LESSER_KNOWN_NOTE = (
+    "Note: the well-known news outlets had nothing on this, so these results are from the wider "
+    "web. Tell the user that."
+)
 
 _ALLOWED_OPERATORS = {
     ast.Add: operator.add,
@@ -97,11 +104,15 @@ def search_web(query: str, is_news: bool = False) -> str:
         query: What to search for, in a few words.
         is_news: True for news and recent events, False for prices, facts and everything else.
     """
-    options = NEWS_OPTIONS if is_news else {}
+    # The model sometimes forgets is_news, so the words of the search count too.
+    is_news = is_news or bool(NEWS_WORDS.search(query))
+    plain = {"query": query, "max_results": 5}
+    note = ""
     try:
-        response = _search({"query": query, "max_results": 5, **options})
-        if response.status_code == 400 and options:
-            response = _search({"query": query, "max_results": 5})
+        response = _search({**plain, **NEWS_OPTIONS} if is_news else plain)
+        if is_news and (response.status_code == 400 or _is_empty(response)):
+            response = _search(plain)
+            note = LESSER_KNOWN_NOTE
         if response.status_code == 401:
             return "Error: the search service did not accept TAVILY_API_KEY."
         if response.status_code in (429, 432, 433):
@@ -116,7 +127,13 @@ def search_web(query: str, is_news: bool = False) -> str:
     except (requests.RequestException, ValueError, KeyError, TypeError) as error:
         logging.warning("Web search failed: %r", error)
         return "Error: web search is not available right now."
-    return "\n\n".join(results) or "No results found."
+    if not results:
+        return "No results found."
+    return "\n\n".join([note, *results] if note else results)
+
+
+def _is_empty(response: requests.Response) -> bool:
+    return response.status_code == 200 and not response.json()["results"]
 
 
 def _search(body: dict) -> requests.Response:

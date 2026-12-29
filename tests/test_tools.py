@@ -56,12 +56,28 @@ def test_unknown_visitor_time_zone_falls_back():
     assert tools.local_now(None) and tools.local_now("not a zone") and tools.local_now("../x")
 
 
-def test_news_prefers_known_outlets(searches):
+def test_news_uses_only_known_outlets(searches):
     sent, responses = searches
     result = {"title": "T", "url": "https://bbc.com/a", "content": "C", "published_date": "Today"}
     responses.append(FakeResponse(results=[result]))
     assert tools.search_web("uk news", is_news=True) == "T (Today)\nhttps://bbc.com/a\nC"
     assert sent[0]["topic"] == "news" and "reuters.com" in sent[0]["include_domains"]
+    assert sent[0]["include_domains_mode"] == "restrict"
+
+
+def test_news_is_recognised_from_the_words_of_the_search(searches):
+    sent, responses = searches
+    responses.append(FakeResponse(results=[{"title": "T", "url": "u", "content": "C"}]))
+    tools.search_web("Top headlines today")
+    assert sent[0]["topic"] == "news"
+
+
+def test_news_falls_back_to_the_wider_web_and_says_so(searches):
+    sent, responses = searches
+    found = [{"title": "T", "url": "u", "content": "C"}]
+    responses += [FakeResponse(results=[]), FakeResponse(results=found)]
+    assert tools.search_web("village news").startswith(tools.LESSER_KNOWN_NOTE)
+    assert "topic" not in sent[1]
 
 
 def test_other_searches_use_the_whole_web(searches):
