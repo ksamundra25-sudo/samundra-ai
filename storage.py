@@ -24,7 +24,8 @@ class Conversation:
     def add(self, role: str, text: str, file: dict | None = None) -> None:
         """Add a message. The first user message becomes the title.
 
-        file is an uploaded document, as {"name": ..., "text": ...}.
+        file is an uploaded document, as {"name": ..., "text": ...}. A photo also has "image",
+        which is a JPEG as base64 text.
         """
         if role == "user" and not self.messages:
             self.title = make_title(text)
@@ -33,6 +34,18 @@ class Conversation:
             message["file"] = file
         self.messages.append(message)
         self.updated = datetime.now().isoformat()
+
+
+    def rename(self, title: str) -> None:
+        self.title = make_title(title)
+
+    def matches(self, query: str) -> bool:
+        """Say whether every word of the search is in the title, a message or a file name."""
+        texts = [self.title]
+        for message in self.messages:
+            texts += [message["parts"][0]["text"], message.get("file", {}).get("name", "")]
+        everything = " ".join(texts).casefold()
+        return all(word in everything for word in query.casefold().split())
 
 
 class ChatSummary(NamedTuple):
@@ -64,10 +77,11 @@ class FileStore:
     def __init__(self, folder: str | Path) -> None:
         self.folder = Path(folder)
 
-    def list(self) -> list[ChatSummary]:
-        """Return all saved chats, newest first. Unreadable files are skipped."""
+    def list(self, query: str = "") -> list[ChatSummary]:
+        """Return the saved chats that match, newest first. Unreadable files are skipped."""
         chats = [self.load(file.stem) for file in self.folder.glob("*.json")]
-        newest_first = sorted(filter(None, chats), key=lambda chat: chat.updated, reverse=True)
+        found = [chat for chat in chats if chat and chat.matches(query)]
+        newest_first = sorted(found, key=lambda chat: chat.updated, reverse=True)
         return [ChatSummary(chat.id, chat.title) for chat in newest_first]
 
     def load(self, conversation_id: str) -> Conversation | None:
@@ -138,5 +152,7 @@ def valid_messages(messages: list[dict]) -> list[dict]:
         if message.get("file"):
             file = message["file"]
             item["file"] = {"name": str(file["name"]), "text": str(file["text"])}
+            if file.get("image"):
+                item["file"]["image"] = str(file["image"])
         clean.append(item)
     return clean

@@ -15,11 +15,24 @@ from urllib.parse import urlsplit
 import psycopg
 import streamlit as st
 
-from agent import AgentError, explain_error, make_client, quiet_library_logs, stream_reply
+from agent import (
+    AgentError,
+    explain_error,
+    make_client,
+    quiet_library_logs,
+    read_scan,
+    stream_reply,
+)
 from config import load_settings
 from database import SIGN_IN_DAYS, Database, DatabaseStore
-from files import FILE_TYPES, FileError, extract_text
-from storage import Conversation, FileStore, google_key, import_old_history, person_key
+from files import FILE_TYPES, FileError, read_upload
+from storage import (
+    Conversation,
+    FileStore,
+    google_key,
+    import_old_history,
+    person_key,
+)
 from tools import local_now
 
 quiet_library_logs()
@@ -32,6 +45,28 @@ STARTER_PROMPTS = [
 MIN_CODE_LENGTH = 6
 COOKIE = "samundra_ai"
 STORAGE_ERRORS = (OSError, psycopg.Error)
+COPY_HTML = '<button type="button">Copy</button>'
+COPY_CSS = """
+button {
+    font: inherit; font-size: 0.875rem; padding: 0.25rem 0.5rem; cursor: pointer;
+    color: var(--st-text-color); background: none; border: none; border-radius: 0.5rem;
+}
+button:hover, button:focus-visible { color: var(--st-primary-color); }
+"""
+COPY_JS = """
+export default function ({ data, parentElement }) {
+    const button = parentElement.querySelector("button");
+    button.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(data);
+            button.textContent = "Copied";
+        } catch {
+            button.textContent = "Copying is blocked here";
+        }
+        setTimeout(() => { button.textContent = "Copy"; }, 2000);
+    };
+}
+"""
 LOGO = Path(__file__).parent / "assets" / "logo.png"
 
 try:
@@ -217,6 +252,8 @@ store = st.session_state.store
 
 def open_conversation(conversation: Conversation) -> None:
     st.session_state.conversation = conversation
+    st.session_state.unwanted = None
+    st.session_state.scan = None
     st.session_state.answer_now = False
     st.session_state.error = None
 
@@ -304,12 +341,17 @@ def within_daily_limit() -> bool:
     return False
 
 
-def ask(text: str, file: dict | None = None) -> None:
-    """Add the user's message and have the reply written on this run of the page."""
+def ask(text: str, file: dict | None = None, scan: bytes | None = None) -> None:
+    """Add the user's message and have the reply written on this run of the page.
+
+    scan holds the pages of a scanned PDF, which the model reads before it answers.
+    """
     if not within_daily_limit():
         return
     st.session_state.conversation.add("user", text, file)
     st.session_state.answer_now = True
+    st.session_state.unwanted = None
+    st.session_state.scan = scan
     st.session_state.error = None
     save_current()
 
@@ -321,17 +363,34 @@ def ask_typed() -> None:
         return
     upload = typed.files[0]
     try:
-        text, was_cut = extract_text(upload.name, upload.getvalue())
+        file, scan = read_upload(upload.name, upload.getvalue())
     except FileError as error:
         st.session_state.error = str(error)
         return
-    name = f"{upload.name} (first part only, the file is very long)" if was_cut else upload.name
-    ask(typed.text.strip() or f"Summarise {upload.name}", {"name": name, "text": text})
+    question = "What is in this picture?" if file.get("image") else f"Summarise {upload.name}"
+    ask(typed.text.strip() or question, file, scan)
 
 
 def try_again() -> None:
     st.session_state.answer_now = True
     st.session_state.error = None
+
+
+def answer_differently() -> None:
+    """Replace the last reply. The old one stays saved until the new one is finished."""
+    if within_daily_limit():
+        last = st.session_state.conversation.messages.pop()
+        st.session_state.unwanted = last["parts"][0]["text"]
+        try_again()
+
+
+def rename_current() -> None:
+    conversation = st.session_state.conversation
+    title = st.session_state[f"title_{conversation.id}"].strip()
+    if title:
+        conversation.rename(title)
+        st.session_state.error = None
+        save_current()
 
 
 def escape_markdown(text: str) -> str:
@@ -375,9 +434,26 @@ with st.sidebar:
     )
 
     st.markdown('<div class="section-title">Your chats</div>', unsafe_allow_html=True)
+    found = saved
     if not saved:
         st.caption("Your chats will be listed here.")
-    for item in saved:
+    else:
+        query = st.text_input(
+            "Search chats",
+            placeholder="Search chats",
+            icon=":material/search:",
+            label_visibility="collapsed",
+            key="query",
+        )
+        if query.strip():
+            try:
+                found = store.list(query)
+            except STORAGE_ERRORS as error:
+                logging.error("Could not search the chats: %s", error)
+                st.caption("Search isn't working right now. Showing all chats.")
+            if not found:
+                st.caption("No chats match that search.")
+    for item in found:
         st.button(
             escape_markdown(item.title),
             key=f"open_{item.id}",
@@ -396,6 +472,14 @@ with st.sidebar:
             mime="text/plain",
             width="stretch",
         )
+        with st.popover("Rename chat", width="stretch"):
+            with st.form("rename", border=False):
+                st.text_input(
+                    "New name",
+                    value=conversation.title,
+                    key=f"title_{conversation.id}",
+                )
+                st.form_submit_button("Save name", on_click=rename_current)
         with st.popover("Delete chat", width="stretch"):
             st.write("Delete this chat for good?")
             st.button(
@@ -424,7 +508,8 @@ with st.sidebar:
     with st.expander("What I can do"):
         st.markdown(
             "- Search the web\n"
-            "- Read a PDF, `.txt` or `.md` file you add with the + button\n"
+            "- Read a PDF, scan, `.txt` or `.md` file you add with the + button\n"
+            "- Look at a photo or screenshot\n"
             "- Current date and time\n"
             "- Calculator (`+ - * /` and brackets)\n"
             "- Read `.txt` and `.md` files from `documents/`"
@@ -439,14 +524,34 @@ if not conversation.messages:
         column.button(text, on_click=ask, args=(text,), key=f"starter_{text}")
 
 # ---------- Messages ----------
-for message in conversation.messages:
+copy_button = st.components.v2.component(
+    "copy_reply", html=COPY_HTML, css=COPY_CSS, js=COPY_JS
+)
+for number, message in enumerate(conversation.messages):
     is_reply = message["role"] == "model"
     with st.chat_message(
         "assistant" if is_reply else "user", avatar=str(LOGO) if is_reply else ":material/person:"
     ):
         if message.get("file"):
             st.caption(f":material/description: {escape_markdown(message['file']['name'])}")
+            if message["file"].get("image"):
+                st.image(base64.b64decode(message["file"]["image"]), width=320)
         st.markdown(message["parts"][0]["text"])
+        if is_reply:
+            with st.container(horizontal=True, vertical_alignment="center"):
+                copy_button(
+                    data=message["parts"][0]["text"],
+                    key=f"copy_{conversation.id}_{number}",
+                    width="content",
+                    height="content",
+                )
+                if number == len(conversation.messages) - 1:
+                    st.button(
+                        "Try a different answer",
+                        icon=":material/refresh:",
+                        type="tertiary",
+                        on_click=answer_differently,
+                    )
 
 st.chat_input(
     f"Message {settings.agent_name}...",
@@ -465,8 +570,21 @@ if st.session_state.answer_now:
         answer = st.empty()
         notice.caption("Thinking...")
         try:
+            if st.session_state.scan:
+                notice.caption("Reading the scanned pages. This can take a minute...")
+                conversation.messages[-1]["file"]["text"] = read_scan(
+                    client, settings, st.session_state.scan, notice.caption
+                )
+                st.session_state.scan = None
+                save_current()
+                notice.caption("Thinking...")
             for text in stream_reply(
-                client, settings, conversation.messages, notice.caption, st.context.timezone
+                client,
+                settings,
+                conversation.messages,
+                notice.caption,
+                st.context.timezone,
+                st.session_state.unwanted,
             ):
                 if not reply:
                     notice.empty()
@@ -479,7 +597,11 @@ if st.session_state.answer_now:
             st.session_state.error = explain_error(error)
         else:
             conversation.add("model", reply)
+            st.session_state.unwanted = None
             save_current()
+        if st.session_state.unwanted:  # The new answer failed, so bring the old one back.
+            conversation.add("model", st.session_state.unwanted)
+            st.session_state.unwanted = None
     st.rerun()  # Redraw the page from the saved messages, without the progress text.
 
 if st.session_state.error:

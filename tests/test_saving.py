@@ -57,6 +57,21 @@ def test_newest_chat_is_first(stores):
     assert [item.title for item in stores[0].list()] == ["first", "second"]
 
 
+def test_search_and_rename(stores):
+    ann, bob = stores
+    chat, other = make_chat("Trip to काठमाडौं"), make_chat("Milk prices")
+    chat.messages[0]["file"]["image"] = "cGljdHVyZQ=="
+    for item in (chat, other):
+        ann.save(item)
+    assert ann.load(chat.id) == chat
+    for query in ("TRIP", "काठमाडौं hi", "a.pdf trip"):
+        assert [item.id for item in ann.list(query)] == [chat.id]
+    assert ann.list("cGljd") == [] and bob.list("trip") == []
+    chat.rename("  Holiday  plans ")
+    ann.save(chat)
+    assert [item.title for item in ann.list("holiday")] == ["Holiday plans"]
+
+
 def test_person_key_needs_both_name_and_code():
     assert person_key(" Sam ", "code-1") == person_key("sam", "code-1")
     assert len({person_key("sam", "code-1"), person_key("sam", "code-2"), person_key("al", "code-1")}) == 3

@@ -115,7 +115,24 @@ class DatabaseStore:
         self.pool = database.pool
         self.person = person
 
-    def list(self) -> list[ChatSummary]:
+    def _search(self, query: str) -> list[ChatSummary]:
+        with self.pool.connection() as connection:
+            rows = connection.execute(
+                # Photos are left out, because they are large and hold no words.
+                """
+                SELECT id, title, updated,
+                    regexp_replace(messages, '"image": "[^"]*"', '"image": ""', 'g')
+                FROM chats WHERE person = %s ORDER BY updated DESC
+                """,
+                (self.person,),
+            ).fetchall()
+        chats = [Conversation(*row[:3], valid_messages(json.loads(row[3]))) for row in rows]
+        return [ChatSummary(chat.id, chat.title) for chat in chats if chat.matches(query)]
+
+    def list(self, query: str = "") -> list[ChatSummary]:
+        """Return the saved chats that match, newest first."""
+        if query.strip():
+            return self._search(query)
         with self.pool.connection() as connection:
             rows = connection.execute(
                 "SELECT id, title FROM chats WHERE person = %s ORDER BY updated DESC",

@@ -2,14 +2,16 @@
 
 An AI chat agent that answers questions, searches the web and reads your documents. Built with Python, Streamlit and Google's Gemini API.
 
-**Live app:** https://samundra.streamlit.app (password needed, ask the owner)
+**Live app:** https://samundra.streamlit.app (sign in with Google)
 
 ![The start page of Samundra AI](docs/screenshot.png)
 
 ## What it can do
 - Show replies as they are written, and keep several conversations
 - Search the web and link its sources
-- Answer questions about a PDF, `.txt` or `.md` file
+- Answer questions about a PDF, a scanned PDF, a photo, or a `.txt` or `.md` file
+- Copy a reply, or ask for a different one
+- Rename chats, and search them by title, message or file name
 - Tell the time, do arithmetic, and read files from the `documents` folder
 - Give each person online their own private chats, kept in a database
 - Retry when Google is busy, then switch to a backup model
@@ -27,7 +29,7 @@ On your own computer, chats are saved as files. Online, they are saved in Postgr
 | `app.py` | The web page |
 | `agent.py` | Talks to Gemini: streaming, retries, backup model, error messages |
 | `tools.py` | The tools the agent can use |
-| `files.py` | Gets the text out of uploaded files |
+| `files.py` | Gets the text out of uploaded files, and makes photos smaller |
 | `storage.py` | Conversations, and saving them as files |
 | `database.py` | Saves chats, sign-ins and daily limits in PostgreSQL |
 | `config.py` | Loads and checks the settings |
@@ -133,7 +135,8 @@ To chat in the terminal instead, run `python chat.py`. Its commands are:
 - Never share your `.env` file or put your key into a chat or a public repository.
 - The agent can only read files inside `documents/`, and files you add on the page.
 - Uploaded text goes to Google, and web searches go to Tavily (tavily.com). Don't upload private documents such as bank statements or ID.
-- The text of uploaded files is saved with the chat: in `conversations/` on your computer, or in the database online.
+- For a scanned PDF, Gemini writes out the first 15 pages as text. Photos are made smaller, and hidden details such as the location are removed.
+- Smaller copies of photos and the text of uploaded files are saved with the chat: in `conversations/` on your computer, or in the database online.
 
 ## Changing the name, logo and colour
 - **Name and tagline**: set `AGENT_NAME` and `AGENT_TAGLINE` in `.env`.

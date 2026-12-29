@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +76,14 @@ def test_uploaded_file_goes_before_the_question():
     message = {**QUESTION[0], "file": {"name": "a.txt", "text": "body"}}
     parts = agent.to_contents([message])[0]["parts"]
     assert "body" in parts[0]["text"] and parts[1]["text"] == "hi"
+
+
+def test_only_the_newest_photos_are_sent():
+    image = base64.b64encode(b"jpeg").decode()
+    photo = {**QUESTION[0], "file": {"name": "a.jpg", "text": "", "image": image}}
+    contents = agent.to_contents([photo] * (agent.MAX_PHOTOS + 1))
+    assert len(contents[0]["parts"]) == 2 and "no longer" in contents[0]["parts"][0]["text"]
+    assert contents[1]["parts"][1].inline_data.data == b"jpeg"
 
 
 def test_history_starts_with_a_question():

@@ -6,6 +6,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import agent
+from test_files import blank_pdf, photo
 
 DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 APP = str(Path(__file__).parent.parent / "app.py")
@@ -22,13 +23,20 @@ def open_app(request, monkeypatch):
     for name, value in visitor.items():
         monkeypatch.setattr(type(st.context), name, property(lambda self, value=value: value))
 
-    def reply(client, settings, messages, on_notice, timezone):
+    def reply(client, settings, messages, on_notice, timezone, unwanted):
+        if unwanted and "broken" in unwanted:
+            raise agent.AgentError("Google is busy")
+        if unwanted:
+            yield "Something else"
+            return
         if messages[-1]["parts"][0]["text"] == "fail":
             raise agent.AgentError("Google is busy")
         assert timezone == "Asia/Kathmandu"
-        yield f"You said: {messages[-1]['parts'][0]['text']}"
+        file = messages[-1].get("file", {})
+        yield f"You said: {messages[-1]['parts'][0]['text']} {file.get('text', '')}"
 
     monkeypatch.setattr(agent, "stream_reply", reply)
+    monkeypatch.setattr(agent, "read_scan", lambda client, settings, pages, notice: "scanned words")
     return lambda: AppTest.from_file(APP, default_timeout=20).run()
 
 
@@ -63,6 +71,45 @@ def test_chatting_and_privacy(open_app):
     assert not app.exception and "You said: my secret" in shown(app)
     assert "You said: my secret" in shown(sign_in(open_app(), name))
     assert "my secret" not in shown(sign_in(open_app(), name, code="other-code"))
+
+
+def click(app, label):
+    next(button for button in app.button if button.label == label).click().run()
+    assert not app.exception
+
+
+def test_another_answer_replaces_the_last_one(open_app):
+    app = sign_in(open_app(), os.urandom(4).hex())
+    app.chat_input[0].set_value("hello").run()
+    click(app, "Try a different answer")
+    assert "Something else" in shown(app) and "You said" not in shown(app)
+
+
+def test_old_answer_stays_when_another_one_fails(open_app):
+    app = sign_in(open_app(), os.urandom(4).hex())
+    app.chat_input[0].set_value("broken").run()
+    click(app, "Try a different answer")
+    assert "You said: broken" in shown(app) and app.error[0].value == "Google is busy"
+
+
+def test_rename_and_search(open_app):
+    app = sign_in(open_app(), os.urandom(4).hex())
+    app.chat_input[0].set_value("hello").run()
+    next(field for field in app.text_input if field.label == "New name").set_value("My plans")
+    click(app, "Save name")
+    assert "My plans" in [button.label for button in app.button]
+    app.text_input(key="query").set_value("nothing like it").run()
+    assert "My plans" not in [button.label for button in app.button]
+    app.text_input(key="query").set_value("PLANS").run()
+    assert "My plans" in [button.label for button in app.button]
+
+
+def test_photo_and_scan(open_app):
+    app = sign_in(open_app(), os.urandom(4).hex())
+    app.chat_input[0].upload("cat.png", photo("PNG")).run()
+    assert not app.exception and "What is in this picture?" in shown(app)
+    app.chat_input[0].upload("scan.pdf", blank_pdf()).run()
+    assert not app.exception and "scanned words" in shown(app)
 
 
 def test_failed_reply_offers_another_try(open_app):
