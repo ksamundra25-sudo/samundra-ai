@@ -44,7 +44,7 @@ flowchart LR
 | Strangers could use up the free allowance | Daily limits per person, for all guests together, and for everyone together |
 | Employers don't want to create an account | A guest demo, whose chat is kept if the guest signs in with Google |
 | Scanned PDFs contain no text | Gemini writes out the pages once, and the text is saved for later questions |
-| Text in web pages and files could try to give the agent orders | The model is told to treat it as information only, and no tool can change or send anything |
+| Text in web pages and files could try to give the agent orders | The model is told to treat it as information only, and the tools can only look things up or calculate |
 
 **Known limits:** the agent can still be wrong, so check its links. It reads the last 40 messages of a chat, the first 15 pages of a scan, and about 15,000 words of a document. Free-tier messages may be used by Google to improve its models.
 
