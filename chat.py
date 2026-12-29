@@ -11,7 +11,7 @@ import logging
 
 from agent import AgentError, explain_error, make_client, quiet_library_logs, stream_reply
 from config import load_settings
-from storage import Conversation, import_old_history, list_conversations, save_conversation
+from storage import Conversation, FileStore, import_old_history
 
 HELP = "Commands: /new, /list, /open NUMBER, /exit"
 
@@ -23,8 +23,9 @@ def main() -> None:
     client = make_client(settings)
 
     import_old_history(settings.history_file, settings.conversations_dir)
-    saved = list_conversations(settings.conversations_dir)
-    conversation = saved[0] if saved else Conversation()
+    store = FileStore(settings.conversations_dir)
+    saved = store.list()
+    conversation = (store.load(saved[0].id) if saved else None) or Conversation()
 
     print(f"Chat agent ready. Type a message.\n{HELP}")
     if conversation.messages:
@@ -46,7 +47,7 @@ def main() -> None:
             print("Started a new conversation. The old one is still saved.")
             continue
         if user_text == "/list":
-            saved = list_conversations(settings.conversations_dir)
+            saved = store.list()
             for number, item in enumerate(saved, start=1):
                 print(f"{number}. {item.title}")
             if not saved:
@@ -54,8 +55,10 @@ def main() -> None:
             continue
         if user_text.split()[0] == "/open":
             choice = user_text.removeprefix("/open").strip()
-            if choice.isdecimal() and 1 <= int(choice) <= len(saved):
-                conversation = saved[int(choice) - 1]
+            number = int(choice) if choice.isdecimal() else 0
+            opened = store.load(saved[number - 1].id) if 1 <= number <= len(saved) else None
+            if opened:
+                conversation = opened
                 print(f'Opened "{conversation.title}".')
             else:
                 print("Type /list first, then for example /open 2.")
@@ -90,7 +93,7 @@ def main() -> None:
 
         conversation.add("model", reply)
         try:
-            save_conversation(settings.conversations_dir, conversation)
+            store.save(conversation)
         except OSError as error:
             print(f"(Could not save this conversation: {error})")
 

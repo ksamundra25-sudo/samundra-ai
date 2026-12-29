@@ -13,19 +13,14 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psycopg
 import streamlit as st
 
 from agent import AgentError, explain_error, make_client, quiet_library_logs, stream_reply
 from config import load_settings
+from database import SIGN_IN_DAYS, Database, DatabaseStore
 from files import FILE_TYPES, FileError, extract_text
-from storage import (
-    Conversation,
-    delete_conversation,
-    import_old_history,
-    list_conversations,
-    personal_folder,
-    save_conversation,
-)
+from storage import Conversation, FileStore, import_old_history, person_key
 
 quiet_library_logs()
 
@@ -35,6 +30,8 @@ STARTER_PROMPTS = [
     "What is in the news today?",
 ]
 MIN_CODE_LENGTH = 6
+COOKIE = "samundra_ai"
+STORAGE_ERRORS = (OSError, psycopg.Error)
 LOGO = Path(__file__).parent / "assets" / "logo.png"
 
 try:
@@ -91,27 +88,66 @@ def show_header() -> None:
     )
 
 
-def sign_in() -> str:
-    """Return the folder with this person's chats, and stop here until they have signed in.
+def set_cookie(token: str, days: int) -> None:
+    """Keep the sign-in in this browser. Our tokens hold only letters, digits, - and _."""
+    st.html(
+        f"""<script>
+        document.cookie = "{COOKIE}={token}; Max-Age={days * 86400}; Path=/; SameSite=Lax"
+            + (location.protocol === "https:" ? "; Secure" : "");
+        </script>""",
+        unsafe_allow_javascript=True,
+    )
+
+
+def stop_with(message: str) -> None:
+    st.error(message)
+    st.stop()
+
+
+def start_session(person: str, name: str) -> None:
+    """Open one person's chats, from the database if there is one."""
+    files = FileStore(Path(settings.conversations_dir) / "people" / person)
+    store = files
+    if database:
+        store = DatabaseStore(database, person)
+        store.move_from(files)
+    st.session_state.store = store
+    st.session_state.person = person
+    st.session_state.name = name
+    st.session_state.pop("conversation", None)
+
+
+def sign_in() -> None:
+    """Stop here until the visitor has signed in.
 
     On your own computer, without a password, there is one shared folder and no sign-in.
     """
-    if "folder" in st.session_state:
-        return st.session_state.folder
+    if "store" in st.session_state:
+        return
     if not settings.password:
         if urlsplit(st.context.url or "").hostname in ("localhost", "127.0.0.1", "::1"):
-            return settings.conversations_dir
-        st.error("This page is online without a password. Set APP_PASSWORD in the app's secrets.")
-        st.stop()
+            import_old_history(settings.history_file, settings.conversations_dir)
+            st.session_state.store = FileStore(settings.conversations_dir)
+            return
+        stop_with("This page is online without a password. Set APP_PASSWORD in the app's secrets.")
+
+    token = st.context.cookies.get(COOKIE)
+    if database and token and (known := database.recognise(token)):
+        start_session(*known)
+        st.session_state.token = token
+        return
+
     with st.form("sign_in"):
         entered = st.text_input("App password (from the owner)", type="password")
         name = st.text_input("Your name", autocomplete="username")
         code = st.text_input(
             "Your private code", type="password", autocomplete="current-password"
         )
+        remember = st.checkbox("Keep me signed in on this device") if database else False
         st.caption(
             f"Make up your own code, at least {MIN_CODE_LENGTH} characters, and don't share it. "
-            "Your chats open only with the same name and code."
+            "Other visitors can't open your chats without it. The owner runs the app and could "
+            "read what is stored, so don't enter anything sensitive."
         )
         submitted = st.form_submit_button("Open", type="primary")
     if submitted:
@@ -123,18 +159,29 @@ def sign_in() -> str:
         elif hmac.compare_digest(code.encode(), settings.password.encode()):
             st.error("Choose a private code that is different from the app password.")
         else:
-            st.session_state.folder = personal_folder(settings.conversations_dir, name, code)
-            st.session_state.person = name.strip()
-            st.session_state.pop("conversation", None)
+            start_session(person_key(name, code), name.strip())
+            if remember:
+                st.session_state.token = database.remember(
+                    st.session_state.person, st.session_state.name
+                )
+                st.session_state.new_cookie = (st.session_state.token, SIGN_IN_DAYS)
             st.rerun()
     st.stop()
 
 
 show_header()
-folder = sign_in()
-
 get_client = st.cache_resource(make_client)
-client = get_client(settings)
+get_database = st.cache_resource(Database, show_spinner="Opening your chats...")
+if "new_cookie" in st.session_state:
+    set_cookie(*st.session_state.pop("new_cookie"))
+try:
+    client = get_client(settings)
+    database = get_database(settings.database_url) if settings.database_url else None
+    sign_in()
+except STORAGE_ERRORS:
+    logging.exception("Could not reach the saved chats")
+    stop_with("The saved chats can't be reached right now. Refresh the page in a minute.")
+store = st.session_state.store
 
 
 def open_conversation(conversation: Conversation) -> None:
@@ -143,30 +190,70 @@ def open_conversation(conversation: Conversation) -> None:
     st.session_state.error = None
 
 
+def open_saved(conversation_id: str) -> None:
+    try:
+        conversation = store.load(conversation_id)
+    except STORAGE_ERRORS as error:
+        logging.error("Could not open the chat: %s", error)
+        conversation = None
+    if conversation:
+        open_conversation(conversation)
+    else:
+        st.session_state.error = "This chat can't be opened right now. Try again in a minute."
+
+
 def remove_conversation(conversation_id: str) -> None:
     try:
-        delete_conversation(folder, conversation_id)
-    except OSError as error:
-        st.session_state.error = f"Could not delete this chat: {error}"
+        store.delete(conversation_id)
+    except STORAGE_ERRORS as error:
+        logging.error("Could not delete the chat: %s", error)
+        st.session_state.error = "This chat couldn't be deleted. Try again in a minute."
         return
     open_conversation(Conversation())
 
 
 def sign_out() -> None:
+    token = st.session_state.get("token")
+    if database and token:
+        try:
+            database.forget(token)
+        except STORAGE_ERRORS as error:
+            logging.error("Could not end the sign-in: %s", error)
+            st.session_state.error = "Signing out didn't work. Try again in a minute."
+            return
     st.session_state.clear()
     st.query_params.clear()
+    if token:
+        st.session_state.new_cookie = ("", 0)
 
 
 def save_current() -> None:
     try:
-        save_conversation(folder, st.session_state.conversation)
-    except OSError as error:
-        logging.error("Could not save the conversation: %s", error)
-        st.session_state.error = f"Could not save this chat: {error}"
+        store.save(st.session_state.conversation)
+    except STORAGE_ERRORS as error:
+        logging.error("Could not save the chat: %s", error)
+        st.session_state.error = "This chat couldn't be saved. Copy anything you need from it."
+
+
+def within_daily_limit() -> bool:
+    if not database or "person" not in st.session_state:
+        return True
+    try:
+        if database.count_message(
+            st.session_state.person, settings.daily_limit, settings.daily_total
+        ):
+            return True
+        st.session_state.error = "The free message limit for today is used up. Try again tomorrow."
+    except STORAGE_ERRORS as error:
+        logging.error("Could not check the daily limit: %s", error)
+        st.session_state.error = "Your message couldn't be sent. Try again in a minute."
+    return False
 
 
 def ask(text: str, file: dict | None = None) -> None:
     """Add the user's message and have the reply written on this run of the page."""
+    if not within_daily_limit():
+        return
     st.session_state.conversation.add("user", text, file)
     st.session_state.answer_now = True
     st.session_state.error = None
@@ -209,13 +296,16 @@ def build_transcript(conversation: Conversation) -> str:
 
 
 # ---------- Start: open the chat named in the address, or the newest one ----------
-if "conversation" not in st.session_state:
-    if folder == settings.conversations_dir:
-        import_old_history(settings.history_file, folder)
-    saved = list_conversations(folder)
-    wanted = st.query_params.get("chat")
-    newest = saved[0] if saved else Conversation()
-    open_conversation(next((item for item in saved if item.id == wanted), newest))
+try:
+    saved = store.list()
+    if "conversation" not in st.session_state:
+        wanted = st.query_params.get("chat")
+        known = [item.id for item in saved]
+        first = wanted if wanted in known else next(iter(known), None)
+        open_conversation((store.load(first) if first else None) or Conversation())
+except STORAGE_ERRORS:
+    logging.exception("Could not reach the saved chats")
+    stop_with("The saved chats can't be reached right now. Refresh the page in a minute.")
 
 conversation = st.session_state.conversation
 st.query_params["chat"] = conversation.id  # So a browser refresh stays on this chat.
@@ -231,7 +321,6 @@ with st.sidebar:
     )
 
     st.markdown('<div class="section-title">Your chats</div>', unsafe_allow_html=True)
-    saved = list_conversations(folder)
     if not saved:
         st.caption("Your chats will be listed here.")
     for item in saved:
@@ -240,8 +329,8 @@ with st.sidebar:
             key=f"open_{item.id}",
             type="secondary" if item.id == conversation.id else "tertiary",
             width="stretch",
-            on_click=open_conversation,
-            args=(item,),
+            on_click=open_saved,
+            args=(item.id,),
         )
 
     if conversation.messages:
@@ -264,7 +353,8 @@ with st.sidebar:
         st.caption(f"The agent remembers the last {settings.max_messages} messages of each chat.")
 
     if "person" in st.session_state:
-        st.caption(f"Signed in as {escape_markdown(st.session_state.person)}")
+        limit = f" · {settings.daily_limit} messages a day" if database else ""
+        st.caption(f"Signed in as {escape_markdown(st.session_state.name)}{limit}")
         st.button("Sign out", on_click=sign_out, width="stretch")
 
     with st.expander("What I can do"):

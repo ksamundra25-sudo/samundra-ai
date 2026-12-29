@@ -1,4 +1,4 @@
-"""Saves conversations, one JSON file per conversation in the conversations folder."""
+"""Conversations, and saving them as one JSON file each. Used on your own computer."""
 
 import hashlib
 import json
@@ -8,6 +8,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 TITLE_LENGTH = 40
 IMPORT_MARKER = ".old_chat_imported"
@@ -34,53 +35,64 @@ class Conversation:
         self.updated = datetime.now().isoformat()
 
 
-def personal_folder(folder: str, name: str, code: str) -> str:
-    """Return the folder that holds one person's chats, found only with their name and code."""
+class ChatSummary(NamedTuple):
+    id: str
+    title: str
+
+
+def person_key(name: str, code: str) -> str:
+    """Return the key that one person's chats are saved under, made from their name and code."""
     salt = f"samundra-ai:{name.strip().casefold()}".encode()
-    key = hashlib.scrypt(code.encode(), salt=salt, n=2**14, r=8, p=1, dklen=16).hex()
-    return str(Path(folder) / "people" / key)
+    return hashlib.scrypt(code.encode(), salt=salt, n=2**14, r=8, p=1, dklen=16).hex()
 
 
 def make_title(text: str) -> str:
-    title = " ".join(text.split())
+    title = " ".join(text.replace("\0", "").split())
     if len(title) > TITLE_LENGTH:
         title = title[: TITLE_LENGTH - 1].rstrip() + "…"
     return title or "New chat"
 
 
-def save_conversation(folder: str, conversation: Conversation) -> None:
-    """Write to a temporary file first, so a crash cannot leave a half-written chat."""
-    directory = Path(folder)
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{conversation.id}.json"
-    temporary = target.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(asdict(conversation), indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    os.replace(temporary, target)
+class FileStore:
+    """Chats in one folder, one JSON file per conversation."""
 
+    def __init__(self, folder: str | Path) -> None:
+        self.folder = Path(folder)
 
-def list_conversations(folder: str) -> list[Conversation]:
-    """Return all saved conversations, newest first. Unreadable files are skipped."""
-    conversations = []
-    for file in Path(folder).glob("*.json"):
+    def list(self) -> list[ChatSummary]:
+        """Return all saved chats, newest first. Unreadable files are skipped."""
+        chats = [self.load(file.stem) for file in self.folder.glob("*.json")]
+        newest_first = sorted(filter(None, chats), key=lambda chat: chat.updated, reverse=True)
+        return [ChatSummary(chat.id, chat.title) for chat in newest_first]
+
+    def load(self, conversation_id: str) -> Conversation | None:
         try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-            conversations.append(
-                Conversation(
-                    id=file.stem,
-                    title=str(data["title"]),
-                    updated=str(data["updated"]),
-                    messages=_valid_messages(data["messages"]),
-                )
+            data = json.loads(self._path(conversation_id).read_text(encoding="utf-8"))
+            return Conversation(
+                id=conversation_id,
+                title=str(data["title"]),
+                updated=str(data["updated"]),
+                messages=valid_messages(data["messages"]),
             )
         except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-            logging.warning("Skipping unreadable conversation %s: %r", file.name, error)
-    return sorted(conversations, key=lambda item: item.updated, reverse=True)
+            logging.warning("Could not read chat %s: %r", conversation_id, error)
+            return None
 
+    def save(self, conversation: Conversation) -> None:
+        """Write to a temporary file first, so a crash cannot leave a half-written chat."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        target = self._path(conversation.id)
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(asdict(conversation), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        os.replace(temporary, target)
 
-def delete_conversation(folder: str, conversation_id: str) -> None:
-    (Path(folder) / f"{conversation_id}.json").unlink(missing_ok=True)
+    def delete(self, conversation_id: str) -> None:
+        self._path(conversation_id).unlink(missing_ok=True)
+
+    def _path(self, conversation_id: str) -> Path:
+        return self.folder / f"{conversation_id}.json"
 
 
 def import_old_history(history_file: str, folder: str) -> None:
@@ -93,18 +105,17 @@ def import_old_history(history_file: str, folder: str) -> None:
     if marker.exists() or not old_file.is_file():
         return
     try:
-        messages = _valid_messages(json.loads(old_file.read_text(encoding="utf-8")))
+        messages = valid_messages(json.loads(old_file.read_text(encoding="utf-8")))
         if messages:
             first_question = next(
                 (m["parts"][0]["text"] for m in messages if m["role"] == "user"), ""
             )
-            save_conversation(
-                folder,
+            FileStore(folder).save(
                 Conversation(
                     title=make_title(first_question),
                     updated=datetime.fromtimestamp(old_file.stat().st_mtime).isoformat(),
                     messages=messages,
-                ),
+                )
             )
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
@@ -112,7 +123,7 @@ def import_old_history(history_file: str, folder: str) -> None:
         logging.warning("Could not import %s: %r", history_file, error)
 
 
-def _valid_messages(messages: list[dict]) -> list[dict]:
+def valid_messages(messages: list[dict]) -> list[dict]:
     """Return clean copies of the messages, raising an error if any is malformed."""
     if not isinstance(messages, list):
         raise ValueError("messages must be a list")

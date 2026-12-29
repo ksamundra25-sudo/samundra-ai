@@ -1,33 +1,39 @@
 # Samundra AI
 
-A chat agent with memory and tools, using Google's Gemini API. It has a web page and a terminal version.
+An AI chat agent that answers questions, searches the web and reads your documents. Built with Python, Streamlit and Google's Gemini API.
+
+**Live app:** https://samundra.streamlit.app (password needed, ask the owner)
+
+![The start page of Samundra AI](docs/screenshot.png)
 
 ## What it can do
-- Hold several conversations, each saved in the `conversations` folder
-- Show replies as they are written
-- Retry when Google is busy, then switch to a backup model
-- Tell the current date and time
-- Work out arithmetic such as `12 * (3 + 4)`
+- Show replies as they are written, and keep several conversations
 - Search the web and link its sources
-- Answer questions about a PDF, `.txt` or `.md` file added on the web page
-- Read `.txt` and `.md` files from the `documents` folder
+- Answer questions about a PDF, `.txt` or `.md` file
+- Tell the time, do arithmetic, and read files from the `documents` folder
+- Give each person online their own private chats, kept in a database
+- Retry when Google is busy, then switch to a backup model
+
+## How it works
+1. The page sends the recent messages to Gemini, together with a list of tools.
+2. Gemini either answers or asks for a tool, such as a web search. The app runs the tool and sends the result back.
+3. The reply is shown as it arrives, then the chat is saved.
+
+On your own computer, chats are saved as files. Online, they are saved in PostgreSQL. A person's chats are found with a key made from their name and private code (scrypt), and sign-in tokens are stored only as hashes.
 
 ## Files
 | File | Purpose |
 |---|---|
-| `config.py` | Loads settings from `.env` and checks them |
-| `tools.py` | The tools the agent can use |
-| `agent.py` | Talks to Gemini: streaming, retries, backup model, error messages |
-| `storage.py` | Saves and loads conversations |
-| `files.py` | Gets the text out of uploaded files |
 | `app.py` | The web page |
-| `assets/logo.png` | The logo |
-| `.streamlit/config.toml` | Page colour and upload size limit |
-| `chat.py` | The terminal chat |
+| `agent.py` | Talks to Gemini: streaming, retries, backup model, error messages |
+| `tools.py` | The tools the agent can use |
+| `files.py` | Gets the text out of uploaded files |
+| `storage.py` | Conversations, and saving them as files |
+| `database.py` | Saves chats, sign-ins and daily limits in PostgreSQL |
+| `config.py` | Loads and checks the settings |
+| `chat.py` | The same agent in the terminal |
 | `test_setup.py` | Checks your key works, run this first |
 | `.env.example` | Template for your settings |
-| `requirements.txt` | Libraries to install |
-| `documents/` | Folder the agent may read files from |
 
 ## Setup, step by step
 
@@ -127,7 +133,7 @@ To chat in the terminal instead, run `python chat.py`. Its commands are:
 - Never share your `.env` file or put your key into a chat or a public repository.
 - The agent can only read files inside `documents/`, and files you add on the page.
 - Uploaded text goes to Google, and web searches go to Tavily (tavily.com). Don't upload private documents such as bank statements or ID.
-- The text of uploaded files is saved with the chat in `conversations/`, on your computer.
+- The text of uploaded files is saved with the chat: in `conversations/` on your computer, or in the database online.
 
 ## Changing the name, logo and colour
 - **Name and tagline**: set `AGENT_NAME` and `AGENT_TAGLINE` in `.env`.
@@ -146,13 +152,19 @@ To chat in the terminal instead, run `python chat.py`. Its commands are:
    SYSTEM_PROMPT = "the same text as in your .env"
    ```
 4. Click **Deploy**.
+5. To keep chats after a restart, create a free database at **https://neon.com**, copy its connection string, and add it to **Secrets**:
+   ```toml
+   DATABASE_URL = "postgresql://..."
+   ```
 
 Good to know:
 - The page refuses to open online until `APP_PASSWORD` is set.
 - Web search needs the free Tavily key online, because keyless searches are limited per internet address and hosted apps share theirs.
 - People sign in with the app password, their name and a private code they make up. Chats open only with the same name and code, so each person sees only their own.
-- A forgotten code can't be recovered. Everyone's messages count towards your daily limit.
-- Chats saved online can disappear when the app restarts. Chats on your computer are not affected.
+- A forgotten code can't be recovered.
+- As the owner, you can read what is stored in the database, so tell people not to enter anything sensitive.
+- With a database, each person can send 30 messages a day, and everyone together 200. Change this with `DAILY_LIMIT` and `DAILY_TOTAL`.
+- Without a database, chats saved online disappear when the app restarts. Chats on your computer are not affected.
 
 ## Updating from the first version
 Keep your `.env` file. Your old chat in `chat_history.json` is copied into the chat list the first time you start the new version, and the old file is not changed.

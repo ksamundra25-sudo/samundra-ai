@@ -19,10 +19,23 @@ class Settings:
     agent_name: str
     tagline: str
     password: str
+    database_url: str
+    daily_limit: int
+    daily_total: int
     history_file: str
     conversations_dir: str
     max_messages: int
     log_level: str
+
+
+def _whole_number(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise SystemExit(f"{name} must be a whole number above 0, for example {default}.")
+    return value
 
 
 def load_settings() -> Settings:
@@ -33,13 +46,6 @@ def load_settings() -> Settings:
             "GEMINI_API_KEY is missing or still the placeholder. "
             "Add your real key to the .env file, or to the app's Secrets if it is online."
         )
-
-    try:
-        max_messages = int(os.getenv("MAX_MESSAGES", "40"))
-    except ValueError:
-        max_messages = 0
-    if max_messages < 1:
-        raise SystemExit("MAX_MESSAGES in .env must be a whole number above 0, for example 40.")
 
     return Settings(
         api_key=api_key,
@@ -53,8 +59,11 @@ def load_settings() -> Settings:
             "AGENT_TAGLINE", "Ask questions, search the web, or add a document."
         ).strip(),
         password=os.getenv("APP_PASSWORD", "").strip(),
+        database_url=os.getenv("DATABASE_URL", "").strip(),
+        daily_limit=_whole_number("DAILY_LIMIT", 30),
+        daily_total=_whole_number("DAILY_TOTAL", 200),
         history_file=os.getenv("HISTORY_FILE", "chat_history.json").strip(),
         conversations_dir=os.getenv("CONVERSATIONS_DIR", "conversations").strip(),
-        max_messages=max_messages,
+        max_messages=_whole_number("MAX_MESSAGES", 40),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
     )
