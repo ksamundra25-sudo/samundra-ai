@@ -109,6 +109,24 @@ def test_daily_limits(database):
 
 
 @needs_database
+def test_guest_limits(database):
+    guests = [database.start_guest()[0] for _ in range(2)]
+    assert [database.count_message(guests[0], 2, 9, 3) for _ in range(3)] == [True, True, False]
+    assert [database.count_message(guests[1], 2, 9, 3) for _ in range(2)] == [True, False]
+    assert database.count_message("ann", 2, 9, 3)
+
+
+@needs_database
+def test_chats_of_departed_guests_are_deleted(database):
+    (gone, token), (here, _) = database.start_guest(), database.start_guest()
+    for person in (gone, here, "ann"):
+        DatabaseStore(database, person).save(make_chat())
+    database.forget(token)
+    database.start_guest()
+    assert [len(DatabaseStore(database, p).list()) for p in (gone, here, "ann")] == [0, 1, 1]
+
+
+@needs_database
 def test_files_move_into_the_database(database, tmp_path):
     files = FileStore(tmp_path)
     chat = make_chat()

@@ -12,6 +12,9 @@ DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 APP = str(Path(__file__).parent.parent / "app.py")
 
 
+COOKIES = {}
+
+
 @pytest.fixture(params=["files", "database"])
 def open_app(request, monkeypatch):
     if request.param == "database":
@@ -19,7 +22,7 @@ def open_app(request, monkeypatch):
             pytest.skip("TEST_DATABASE_URL is not set")
         monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
 
-    visitor = {"cookies": {}, "url": "https://example.com", "timezone": "Asia/Kathmandu"}
+    visitor = {"cookies": COOKIES, "url": "https://example.com", "timezone": "Asia/Kathmandu"}
     for name, value in visitor.items():
         monkeypatch.setattr(type(st.context), name, property(lambda self, value=value: value))
 
@@ -36,6 +39,7 @@ def open_app(request, monkeypatch):
         yield f"You said: {messages[-1]['parts'][0]['text']} {file.get('text', '')}"
 
     monkeypatch.setattr(agent, "stream_reply", reply)
+    COOKIES.clear()
     monkeypatch.setattr(agent, "read_scan", lambda client, settings, pages, notice: "scanned words")
     return lambda: AppTest.from_file(APP, default_timeout=20).run()
 
@@ -162,3 +166,30 @@ def move_chats(app, password, name):
 def test_google_sign_in_needs_the_database(open_app, google_visitor):
     labels = [button.label for button in open_app().button]
     assert ("Continue with Google" in labels) == bool(os.getenv("DATABASE_URL"))
+
+
+@pytest.mark.parametrize("open_app", ["database"], indirect=True)
+def test_guest_demo_and_keeping_the_chat(open_app, google_visitor, monkeypatch):
+    monkeypatch.setenv("GUEST_LIMIT", "2")
+    monkeypatch.setenv("GUEST_TOTAL", "100000")
+    monkeypatch.setenv("DAILY_TOTAL", "100000")
+    app = open_app()
+    click(app, "Try it without signing in (2 messages a day)")
+    for text in ("one", "two", "three"):
+        app.chat_input[0].set_value(text).run()
+    assert "You said: two" in shown(app) and "three" not in shown(app)
+    assert "Sign in with Google" in app.error[0].value
+
+    COOKIES["samundra_ai"] = app.session_state.token
+    assert "You said: two" in shown(open_app())
+    google_visitor.update(is_logged_in=True, sub=os.urandom(4).hex(), name="Sam")
+    app = open_app()
+    assert "You said: two" in shown(app)
+    app.chat_input[0].set_value("four").run()
+    assert "You said: four" in shown(app)
+
+
+@pytest.mark.parametrize("open_app", ["database"], indirect=True)
+def test_guest_demo_can_be_turned_off(open_app, google_visitor, monkeypatch):
+    monkeypatch.setenv("GUEST_LIMIT", "0")
+    assert not [button for button in open_app().button if button.label.startswith("Try it")]

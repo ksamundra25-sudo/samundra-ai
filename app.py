@@ -24,7 +24,7 @@ from agent import (
     stream_reply,
 )
 from config import load_settings
-from database import SIGN_IN_DAYS, Database, DatabaseStore
+from database import GUEST, SIGN_IN_DAYS, Database, DatabaseStore
 from files import FILE_TYPES, FileError, read_upload
 from storage import (
     Conversation,
@@ -172,8 +172,12 @@ def sign_in() -> None:
     if "store" in st.session_state:
         return
     with_google = google_is_set_up()
+    token = st.context.cookies.get(COOKIE)
     if with_google and st.user.is_logged_in:
-        start_session(google_key(st.user["sub"]), st.user.get("name") or st.user.get("email") or "you")
+        person = google_key(st.user["sub"])
+        if token and (known := database.recognise(token)) and known[0].startswith(GUEST):
+            database.move_chats(known[0], person)
+        start_session(person, st.user.get("name") or st.user.get("email") or "you")
         st.session_state.google = True
         return
     if not settings.password:
@@ -183,7 +187,6 @@ def sign_in() -> None:
             return
         stop_with("This page is online without a password. Set APP_PASSWORD in the app's secrets.")
 
-    token = st.context.cookies.get(COOKIE)
     if database and token and (known := database.recognise(token)):
         start_session(*known)
         st.session_state.token = token
@@ -191,6 +194,12 @@ def sign_in() -> None:
 
     if with_google:
         st.button("Continue with Google", type="primary", width="stretch", on_click=st.login)
+        if settings.guest_limit:
+            st.button(
+                f"Try it without signing in ({settings.guest_limit} messages a day)",
+                width="stretch",
+                on_click=start_guest,
+            )
         st.caption(
             "Google shares your name, email address and profile picture link with this app. Other "
             "visitors can't see your chats. The owner runs the app and could read what is stored, "
@@ -201,6 +210,21 @@ def sign_in() -> None:
     else:
         password_form()
     st.stop()
+
+
+def start_guest() -> None:
+    try:
+        person, token = database.start_guest()
+        start_session(person, "Guest")
+    except STORAGE_ERRORS as error:
+        logging.error("Could not start a guest chat: %s", error)
+        return
+    st.session_state.token = token
+    st.session_state.new_cookie = (token, SIGN_IN_DAYS)
+
+
+def is_guest() -> bool:
+    return st.session_state.get("person", "").startswith(GUEST)
 
 
 def password_form() -> None:
@@ -281,7 +305,8 @@ def remove_conversation(conversation_id: str) -> None:
 
 
 def sign_out() -> None:
-    token = st.session_state.get("token")
+    # Also end an older sign-in kept in this browser, or it would open after Google signs out.
+    token = st.session_state.get("token") or st.context.cookies.get(COOKIE)
     with_google = "google" in st.session_state
     if database and token:
         try:
@@ -329,12 +354,18 @@ def save_current() -> None:
 def within_daily_limit() -> bool:
     if not database or "person" not in st.session_state:
         return True
+    limit = settings.guest_limit if is_guest() else settings.daily_limit
     try:
         if database.count_message(
-            st.session_state.person, settings.daily_limit, settings.daily_total
+            st.session_state.person, limit, settings.daily_total, settings.guest_total
         ):
             return True
-        st.session_state.error = "The free message limit for today is used up. Try again tomorrow."
+        st.session_state.error = (
+            "The guest messages for today are used up. Sign in with Google on the left to carry on. "
+            "This chat comes with you."
+            if is_guest()
+            else "The free message limit for today is used up. Try again tomorrow."
+        )
     except STORAGE_ERRORS as error:
         logging.error("Could not check the daily limit: %s", error)
         st.session_state.error = "Your message couldn't be sent. Try again in a minute."
@@ -491,7 +522,11 @@ with st.sidebar:
         st.caption(f"The agent remembers the last {settings.max_messages} messages of each chat.")
 
     if "person" in st.session_state:
-        limit = f" · {settings.daily_limit} messages a day" if database else ""
+        daily = settings.guest_limit if is_guest() else settings.daily_limit
+        limit = f" · {daily} messages a day" if database else ""
+        if is_guest():
+            st.button("Continue with Google", type="primary", width="stretch", on_click=st.login)
+            st.caption("Sign in for more messages. Your guest chats come with you.")
         st.caption(f"Signed in as {escape_markdown(st.session_state.name)}{limit}")
         st.button("Sign out", on_click=sign_out, width="stretch")
     if "google" in st.session_state:

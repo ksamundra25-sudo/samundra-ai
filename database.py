@@ -11,6 +11,7 @@ from psycopg_pool import ConnectionPool
 from storage import ChatSummary, Conversation, FileStore, valid_messages
 
 SIGN_IN_DAYS = 30
+GUEST = "guest-"  # Every guest's key starts with this.
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS chats (
@@ -67,6 +68,20 @@ class Database:
             )
         return token
 
+    def start_guest(self) -> tuple[str, str]:
+        """Return a new guest's key and token. Chats of guests who are gone are deleted."""
+        person = GUEST + secrets.token_hex(16)
+        token = self.remember(person, "Guest")
+        with self.pool.connection() as connection:
+            connection.execute(
+                """
+                DELETE FROM chats WHERE starts_with(person, %s)
+                AND person NOT IN (SELECT person FROM sign_ins)
+                """,
+                (GUEST,),
+            )
+        return person, token
+
     def recognise(self, token: str) -> tuple[str, str] | None:
         """Return the person and name for a token, or None if it is unknown or has expired."""
         with self.pool.connection() as connection:
@@ -88,13 +103,25 @@ class Database:
             connection.execute("DELETE FROM sign_ins WHERE person = %s", (old_person,))
         return moved
 
-    def count_message(self, person: str, limit: int, total_limit: int) -> bool:
-        """Count one message for today. Return False if a daily limit is already reached."""
+    def count_message(
+        self, person: str, limit: int, total_limit: int, guest_total: int = 0
+    ) -> bool:
+        """Count one message for today. Return False if a daily limit is already reached.
+
+        guest_total is the limit for all guests together, who also count towards total_limit.
+        """
         with self.pool.connection() as connection:
-            total = connection.execute(
-                f"SELECT coalesce(sum(messages), 0) FROM daily_messages WHERE day = {TODAY}"
-            ).fetchone()[0]
+            total, by_guests = connection.execute(
+                f"""
+                SELECT coalesce(sum(messages), 0),
+                    coalesce(sum(messages) FILTER (WHERE starts_with(person, %s)), 0)
+                FROM daily_messages WHERE day = {TODAY}
+                """,
+                (GUEST,),
+            ).fetchone()
             if total >= total_limit or limit < 1:
+                return False
+            if person.startswith(GUEST) and by_guests >= guest_total:
                 return False
             counted = connection.execute(
                 f"""

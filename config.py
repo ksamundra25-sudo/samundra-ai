@@ -22,19 +22,23 @@ class Settings:
     database_url: str
     daily_limit: int
     daily_total: int
+    guest_limit: int
+    guest_total: int
     history_file: str
     conversations_dir: str
     max_messages: int
     log_level: str
 
 
-def _whole_number(name: str, default: int) -> int:
+def _whole_number(name: str, default: int, smallest: int = 1) -> int:
     try:
         value = int(os.getenv(name, "").strip() or default)
     except ValueError:
-        value = 0
-    if value < 1:
-        raise SystemExit(f"{name} must be a whole number above 0, for example {default}.")
+        value = -1
+    if value < smallest:
+        raise SystemExit(
+            f"{name} must be a whole number, {smallest} or more, for example {default}."
+        )
     return value
 
 
@@ -62,6 +66,8 @@ def load_settings() -> Settings:
         database_url=os.getenv("DATABASE_URL", "").strip(),
         daily_limit=_whole_number("DAILY_LIMIT", 30),
         daily_total=_whole_number("DAILY_TOTAL", 200),
+        guest_limit=_whole_number("GUEST_LIMIT", 5, smallest=0),  # 0 turns the demo off.
+        guest_total=_whole_number("GUEST_TOTAL", 40, smallest=0),
         history_file=os.getenv("HISTORY_FILE", "chat_history.json").strip(),
         conversations_dir=os.getenv("CONVERSATIONS_DIR", "conversations").strip(),
         max_messages=_whole_number("MAX_MESSAGES", 40),

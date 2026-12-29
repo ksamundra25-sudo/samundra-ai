@@ -2,7 +2,9 @@
 
 An AI chat agent that answers questions, searches the web and reads your documents. Built with Python, Streamlit and Google's Gemini API.
 
-**Live app:** https://samundra.streamlit.app (sign in with Google)
+**Try it:** https://samundra.streamlit.app. Click **Try it without signing in** for 5 free messages a day, or sign in with Google for 30.
+
+[![Tests](https://github.com/ksamundra25-sudo/samundra-ai/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/ksamundra25-sudo/samundra-ai/actions/workflows/tests.yml)
 
 ![The start page of Samundra AI](docs/screenshot.png)
 
@@ -17,11 +19,39 @@ An AI chat agent that answers questions, searches the web and reads your documen
 - Retry when Google is busy, then switch to a backup model
 
 ## How it works
+
+```mermaid
+flowchart LR
+    You([Visitor]) --> Page["Web page<br>app.py"]
+    Page --> Agent["Agent<br>agent.py"]
+    Agent <--> Gemini["Google Gemini"]
+    Agent <--> Tools["Tools<br>tools.py"]
+    Tools --> Search["Web search<br>(Tavily)"]
+    Page <--> Database[("PostgreSQL<br>chats, sign-ins, limits")]
+```
+
 1. The page sends the recent messages to Gemini, together with a list of tools.
-2. Gemini either answers or asks for a tool, such as a web search. The app runs the tool and sends the result back.
+2. Gemini either answers or asks for a tool, such as a web search. The app runs the tool and sends the result back. This repeats until Gemini has what it needs.
 3. The reply is shown as it arrives, then the chat is saved.
 
-On your own computer, chats are saved as files. Online, they are saved in PostgreSQL. A person's chats are found with a key made from their name and private code (scrypt), and sign-in tokens are stored only as hashes.
+## Design choices
+
+| Problem | What the app does |
+|---|---|
+| The free model is sometimes busy or over its limit | Retries twice, then switches to a backup model |
+| News answers used little-known sites | Searches a list of known outlets first, and says so when it has to look wider |
+| Visitors could see each other's chats | Every chat is saved under a key for one person, and a test checks that others can't open it |
+| Strangers could use up the free allowance | Daily limits per person, for all guests together, and for everyone together |
+| Employers don't want to create an account | A guest demo, whose chat is kept if the guest signs in with Google |
+| Scanned PDFs contain no text | Gemini writes out the pages once, and the text is saved for later questions |
+| Text in web pages and files could try to give the agent orders | The model is told to treat it as information only, and no tool can change or send anything |
+
+**Known limits:** the agent can still be wrong, so check its links. It reads the last 40 messages of a chat, the first 15 pages of a scan, and about 15,000 words of a document. Free-tier messages may be used by Google to improve its models.
+
+## Privacy and sign-in
+- On your own computer, chats are saved as files. Online, they are saved in PostgreSQL.
+- A Google account is saved as a scrambled account number, not an email address. A name and private code become a key made with scrypt. Tokens that keep someone signed in are stored only as hashes.
+- A guest's chats are deleted after the guest signs out, or after 30 days, the next time another guest starts.
 
 ## Files
 | File | Purpose |
@@ -170,14 +200,14 @@ To chat in the terminal instead, run `python chat.py`. Its commands are:
    ```
 
 Good to know:
-- Google sign-in appears only when both `[auth]` and `DATABASE_URL` are set. Anyone with a Google account can then sign in, within the daily limits. It asks Google for a name, email address and picture link. The app saves chats under a scrambled version of the Google account number, not the email address.
+- Google sign-in and the guest demo appear only when both `[auth]` and `DATABASE_URL` are set. Anyone with a Google account can then sign in, within the daily limits. It asks Google for a name, email address and picture link. The app saves chats under a scrambled version of the Google account number, not the email address.
 - Someone who used a name and private code before can move those chats after signing in with Google, under **Bring in my older chats**.
 - The page refuses to open online until `APP_PASSWORD` is set.
 - Web search needs the free Tavily key online, because keyless searches are limited per internet address and hosted apps share theirs.
 - People sign in with the app password, their name and a private code they make up. Chats open only with the same name and code, so each person sees only their own.
 - A forgotten code can't be recovered.
 - As the owner, you can read what is stored in the database, so tell people not to enter anything sensitive.
-- With a database, each person can send 30 messages a day, and everyone together 200. Change this with `DAILY_LIMIT` and `DAILY_TOTAL`.
+- With a database, each person can send 30 messages a day, and everyone together 200. Guests get 5 each and 40 together, which count towards the 200. Change these with `DAILY_LIMIT`, `DAILY_TOTAL`, `GUEST_LIMIT` and `GUEST_TOTAL`. Setting `GUEST_LIMIT` to 0 turns the guest demo off.
 - Without a database, chats saved online disappear when the app restarts. Chats on your computer are not affected.
 
 ## Updating from the first version
