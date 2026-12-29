@@ -46,6 +46,11 @@ def person_key(name: str, code: str) -> str:
     return hashlib.scrypt(code.encode(), salt=salt, n=2**14, r=8, p=1, dklen=16).hex()
 
 
+def google_key(account_id: str) -> str:
+    """Return the key for someone who signed in with Google, made from their fixed account number."""
+    return "google-" + hashlib.sha256(account_id.encode()).hexdigest()
+
+
 def make_title(text: str) -> str:
     title = " ".join(text.replace("\0", "").split())
     if len(title) > TITLE_LENGTH:

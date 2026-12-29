@@ -70,3 +70,48 @@ def test_failed_reply_offers_another_try(open_app):
     app.chat_input[0].set_value("fail").run()
     assert app.error[0].value == "Google is busy"
     assert "Try again" in [button.label for button in app.button]
+
+
+@pytest.fixture
+def google_visitor(monkeypatch):
+    """Pretend Google sign-in is set up. Change the result to sign someone in."""
+    visitor = {"is_logged_in": False}
+    monkeypatch.setattr(st, "user", type("User", (dict,), {"__getattr__": dict.get})(visitor))
+    monkeypatch.setattr(st, "secrets", {"auth": {"client_id": "test"}})
+    return st.user
+
+
+@pytest.mark.parametrize("open_app", ["database"], indirect=True)
+def test_google_sign_in_and_older_chats(open_app, google_visitor):
+    name = os.urandom(4).hex()
+    app = open_app()
+    assert app.button[0].label == "Continue with Google" and not app.chat_input
+    for field, value in zip(app.text_input, ("owner-password", name, "code-123")):
+        field.set_value(value)
+    next(button for button in app.button if button.label == "Open").click().run()
+    app.chat_input[0].set_value("older question").run()
+    assert "You said: older question" in shown(app)
+
+    google_visitor.update(is_logged_in=True, sub=name, name="Sam")
+    app = open_app()
+    assert app.chat_input and "older question" not in shown(app)
+    move_chats(app, "wrong", name)
+    assert "password" in app.info[0].value
+    move_chats(app, "owner-password", name)
+    assert "moved: 1" in app.info[0].value
+    assert "You said: older question" in shown(open_app())
+
+    google_visitor["sub"] = name + "-other"
+    assert "older question" not in shown(open_app())
+
+
+def move_chats(app, password, name):
+    for key, value in (("old_password", password), ("old_name", name), ("old_code", "code-123")):
+        app.text_input(key=key).set_value(value)
+    next(button for button in app.button if button.label == "Move them here").click().run()
+    assert not app.exception
+
+
+def test_google_sign_in_needs_the_database(open_app, google_visitor):
+    labels = [button.label for button in open_app().button]
+    assert ("Continue with Google" in labels) == bool(os.getenv("DATABASE_URL"))

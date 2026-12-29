@@ -156,8 +156,19 @@ To chat in the terminal instead, run `python chat.py`. Its commands are:
    ```toml
    DATABASE_URL = "postgresql://..."
    ```
+6. To let people sign in with Google, create a **Web application** client at **https://console.cloud.google.com/auth/clients** with the redirect address `https://your-app.streamlit.app/oauth2callback`. Then add this at the **very end** of **Secrets**:
+   ```toml
+   [auth]
+   redirect_uri = "https://your-app.streamlit.app/oauth2callback"
+   cookie_secret = "a-long-random-text"
+   client_id = "from-google"
+   client_secret = "from-google"
+   server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+   ```
 
 Good to know:
+- Google sign-in appears only when both `[auth]` and `DATABASE_URL` are set. Anyone with a Google account can then sign in, within the daily limits. It asks Google for a name, email address and picture link. The app saves chats under a scrambled version of the Google account number, not the email address.
+- Someone who used a name and private code before can move those chats after signing in with Google, under **Bring in my older chats**.
 - The page refuses to open online until `APP_PASSWORD` is set.
 - Web search needs the free Tavily key online, because keyless searches are limited per internet address and hosted apps share theirs.
 - People sign in with the app password, their name and a private code they make up. Chats open only with the same name and code, so each person sees only their own.

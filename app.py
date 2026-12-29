@@ -19,7 +19,7 @@ from agent import AgentError, explain_error, make_client, quiet_library_logs, st
 from config import load_settings
 from database import SIGN_IN_DAYS, Database, DatabaseStore
 from files import FILE_TYPES, FileError, extract_text
-from storage import Conversation, FileStore, import_old_history, person_key
+from storage import Conversation, FileStore, google_key, import_old_history, person_key
 from tools import local_now
 
 quiet_library_logs()
@@ -117,12 +117,29 @@ def start_session(person: str, name: str) -> None:
     st.session_state.pop("conversation", None)
 
 
+def google_is_set_up() -> bool:
+    """Google sign-in needs its [auth] secrets, and the database, which holds the daily limits."""
+    try:
+        return bool(database and st.secrets.get("auth", {}).get("client_id"))
+    except FileNotFoundError:  # There is no secrets file on your own computer.
+        return False
+
+
+def is_app_password(entered: str) -> bool:
+    return hmac.compare_digest(entered.encode(), settings.password.encode())
+
+
 def sign_in() -> None:
     """Stop here until the visitor has signed in.
 
     On your own computer, without a password, there is one shared folder and no sign-in.
     """
     if "store" in st.session_state:
+        return
+    with_google = google_is_set_up()
+    if with_google and st.user.is_logged_in:
+        start_session(google_key(st.user["sub"]), st.user.get("name") or st.user.get("email") or "you")
+        st.session_state.google = True
         return
     if not settings.password:
         if urlsplit(st.context.url or "").hostname in ("localhost", "127.0.0.1", "::1"):
@@ -137,6 +154,21 @@ def sign_in() -> None:
         st.session_state.token = token
         return
 
+    if with_google:
+        st.button("Continue with Google", type="primary", width="stretch", on_click=st.login)
+        st.caption(
+            "Google shares your name, email address and profile picture link with this app. Other "
+            "visitors can't see your chats. The owner runs the app and could read what is stored, "
+            "so don't enter anything sensitive."
+        )
+        with st.expander("Use a name and private code instead"):
+            password_form()
+    else:
+        password_form()
+    st.stop()
+
+
+def password_form() -> None:
     with st.form("sign_in"):
         entered = st.text_input("App password (from the owner)", type="password")
         name = st.text_input("Your name", autocomplete="username")
@@ -152,11 +184,11 @@ def sign_in() -> None:
         submitted = st.form_submit_button("Open", type="primary")
     if submitted:
         time.sleep(1)  # Slows down anyone guessing.
-        if not hmac.compare_digest(entered.encode(), settings.password.encode()):
+        if not is_app_password(entered):
             st.error("That app password isn't right.")
         elif not name.strip() or len(code) < MIN_CODE_LENGTH:
             st.error(f"Enter your name and a private code of at least {MIN_CODE_LENGTH} characters.")
-        elif hmac.compare_digest(code.encode(), settings.password.encode()):
+        elif is_app_password(code):
             st.error("Choose a private code that is different from the app password.")
         else:
             start_session(person_key(name, code), name.strip())
@@ -166,7 +198,6 @@ def sign_in() -> None:
                 )
                 st.session_state.new_cookie = (st.session_state.token, SIGN_IN_DAYS)
             st.rerun()
-    st.stop()
 
 
 show_header()
@@ -214,6 +245,7 @@ def remove_conversation(conversation_id: str) -> None:
 
 def sign_out() -> None:
     token = st.session_state.get("token")
+    with_google = "google" in st.session_state
     if database and token:
         try:
             database.forget(token)
@@ -225,6 +257,28 @@ def sign_out() -> None:
     st.query_params.clear()
     if token:
         st.session_state.new_cookie = ("", 0)
+    if with_google:
+        st.logout()
+
+
+def bring_older_chats() -> None:
+    """Move chats saved under a name and private code to this Google account."""
+    form = st.session_state
+    time.sleep(1)  # Slows down anyone guessing.
+    if not is_app_password(form.old_password):
+        form.moved = "That app password isn't right."
+        return
+    try:
+        count = database.move_chats(person_key(form.old_name, form.old_code), form.person)
+    except STORAGE_ERRORS as error:
+        logging.error("Could not move the older chats: %s", error)
+        form.moved = "Your chats couldn't be moved. Try again in a minute."
+        return
+    form.moved = (
+        f"Done. Chats moved: {count}."
+        if count
+        else "No chats were found for that name and private code."
+    )
 
 
 def save_current() -> None:
@@ -356,6 +410,16 @@ with st.sidebar:
         limit = f" · {settings.daily_limit} messages a day" if database else ""
         st.caption(f"Signed in as {escape_markdown(st.session_state.name)}{limit}")
         st.button("Sign out", on_click=sign_out, width="stretch")
+    if "google" in st.session_state:
+        with st.expander("Bring in my older chats"):
+            st.caption("For chats you made with a name and private code.")
+            with st.form("older_chats", clear_on_submit=True, border=False):
+                st.text_input("App password", type="password", key="old_password")
+                st.text_input("Name you used", key="old_name")
+                st.text_input("Private code", type="password", key="old_code")
+                st.form_submit_button("Move them here", on_click=bring_older_chats)
+            if "moved" in st.session_state:
+                st.info(st.session_state.pop("moved"))
 
     with st.expander("What I can do"):
         st.markdown(

@@ -79,6 +79,15 @@ class Database:
         with self.pool.connection() as connection:
             connection.execute("DELETE FROM sign_ins WHERE token_hash = %s", (_hash(token),))
 
+    def move_chats(self, old_person: str, new_person: str) -> int:
+        """Give one person's chats to another key, and end the old sign-ins. Return how many moved."""
+        with self.pool.connection() as connection:
+            moved = connection.execute(
+                "UPDATE chats SET person = %s WHERE person = %s", (new_person, old_person)
+            ).rowcount
+            connection.execute("DELETE FROM sign_ins WHERE person = %s", (old_person,))
+        return moved
+
     def count_message(self, person: str, limit: int, total_limit: int) -> bool:
         """Count one message for today. Return False if a daily limit is already reached."""
         with self.pool.connection() as connection:
